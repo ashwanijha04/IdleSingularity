@@ -2,7 +2,7 @@ import { motion } from 'motion/react';
 import { Cpu, Lock } from 'lucide-react';
 import { GameState } from '../types.ts';
 import { GENERATORS } from '../data.ts';
-import { generatorCost, generatorMultiplier, globalMultiplier } from '../game.ts';
+import { generatorCost, generatorPerOne } from '../game.ts';
 import { fmt } from '../format.ts';
 
 interface Props {
@@ -14,9 +14,10 @@ interface Props {
 export function GeneratorRow({ state, generatorId, onBuy }: Props) {
   const def = GENERATORS.find(g => g.id === generatorId)!;
   const owned = state.generators.find(g => g.id === generatorId)?.owned ?? 0;
-  const cost = generatorCost(def, owned);
+  const now = Date.now();
+  const cost = generatorCost(def, owned, state, now);
   const canAfford = state.compute >= cost;
-  const perOne = def.baseProd * generatorMultiplier(state, def.id) * globalMultiplier(state);
+  const perOne = generatorPerOne(state, def, now);
   const totalContribution = perOne * owned;
 
   // Locked tiers reveal once the previous tier has at least one purchase.

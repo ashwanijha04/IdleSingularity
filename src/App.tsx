@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { AnimatePresence } from 'motion/react';
 import { Sparkles, Save, RotateCcw, Brain } from 'lucide-react';
 import { GENERATORS, UPGRADES } from './data.ts';
 import {
@@ -8,6 +8,7 @@ import {
   saveState,
   clearSave,
   tick,
+  realtimeStep,
   buyGenerator,
   buyUpgrade,
   buyMetaUpgrade,
@@ -16,8 +17,12 @@ import {
   totalProduction,
   pendingInsight,
   isUpgradeVisible,
+  upgradeCost,
+  pickDoctrine,
+  resolveEvent,
   prestige as doPrestige,
 } from './game.ts';
+import { eventById } from './events.ts';
 import { fmt, fmtDuration } from './format.ts';
 import { GameState } from './types.ts';
 import { GeneratorRow } from './components/GeneratorRow.tsx';
@@ -25,6 +30,9 @@ import { UpgradeCard } from './components/UpgradeCard.tsx';
 import { PrestigeModal } from './components/PrestigeModal.tsx';
 import { ClickPad } from './components/ClickPad.tsx';
 import { OfflineModal } from './components/OfflineModal.tsx';
+import { DoctrineModal } from './components/DoctrineModal.tsx';
+import { EventCard } from './components/EventCard.tsx';
+import { ActiveBuffs } from './components/ActiveBuffs.tsx';
 
 const TICK_MS = 100;
 
@@ -44,7 +52,7 @@ export default function App() {
   useEffect(() => {
     if (offlineApplied.current) return;
     offlineApplied.current = true;
-    if (initial.offlineSeconds > 5) {
+    if (initial.offlineSeconds > 5 && !initial.state.needsDoctrinePick) {
       setState(prev => {
         const before = prev.compute;
         const next = tick(prev, initial.offlineSeconds);
@@ -52,17 +60,21 @@ export default function App() {
         return next;
       });
     }
-  }, [initial.offlineSeconds]);
+  }, [initial.offlineSeconds, initial.state.needsDoctrinePick]);
 
-  // Production tick loop.
+  // Production + realtime tick loop.
   useEffect(() => {
     const id = window.setInterval(() => {
-      setState(prev => tick(prev, TICK_MS / 1000));
+      setState(prev => {
+        const now = Date.now();
+        const afterStep = realtimeStep(prev, now);
+        return tick(afterStep, TICK_MS / 1000, now);
+      });
     }, TICK_MS);
     return () => window.clearInterval(id);
   }, []);
 
-  // Auto-save every 5 seconds. Also save on visibilitychange so closing the tab doesn't lose progress.
+  // Auto-save every 5s + visibility change + before unload.
   useEffect(() => {
     const id = window.setInterval(() => saveState(state), 5000);
     const onHide = () => saveState(state);
@@ -83,22 +95,22 @@ export default function App() {
     setState(s => doPrestige(s));
     setShowPrestige(false);
   }, []);
+  const onPickDoctrine = useCallback((id: string) => setState(s => pickDoctrine(s, id)), []);
+  const onResolveEvent = useCallback((idx: number) => setState(s => resolveEvent(s, idx)), []);
 
   const reset = () => {
     if (!window.confirm('Wipe ALL progress including Insight? This cannot be undone.')) return;
     clearSave();
     setState(freshState());
   };
-
-  const manualSave = () => {
-    saveState(state);
-  };
+  const manualSave = () => saveState(state);
 
   const cps = totalProduction(state);
   const click = clickPower(state);
   const insightAvailable = pendingInsight(state);
   const visibleUpgrades = UPGRADES.filter(u => isUpgradeVisible(state, u) && !state.upgrades.find(x => x.id === u.id)?.purchased);
   const purchasedUpgrades = UPGRADES.filter(u => state.upgrades.find(x => x.id === u.id)?.purchased);
+  const pendingEventDef = state.pendingEvent ? eventById(state.pendingEvent.defId) : undefined;
 
   return (
     <div className="min-h-screen bg-[#04060f] text-slate-100 font-sans selection:bg-fuchsia-500/30">
@@ -125,7 +137,8 @@ export default function App() {
 
           <button
             onClick={() => setShowPrestige(true)}
-            className={`px-3 md:px-4 py-2 rounded-lg font-black text-xs uppercase tracking-widest transition-all ${
+            disabled={state.needsDoctrinePick}
+            className={`px-3 md:px-4 py-2 rounded-lg font-black text-xs uppercase tracking-widest transition-all disabled:opacity-30 ${
               insightAvailable > 0
                 ? 'bg-fuchsia-600 hover:bg-fuchsia-500 text-white shadow-lg shadow-fuchsia-900/40 animate-pulse-soft'
                 : 'bg-slate-800 text-slate-400 hover:text-white'
@@ -149,14 +162,9 @@ export default function App() {
           <div className="max-w-6xl mx-auto px-4 md:px-6 py-2 flex items-center justify-between gap-4">
             <div>
               <div className="text-[9px] md:text-[10px] uppercase font-black tracking-[0.3em] text-emerald-400">Compute</div>
-              <motion.div
-                key={Math.floor(state.compute)}
-                initial={{ scale: 1 }}
-                animate={{ scale: 1 }}
-                className="text-2xl md:text-3xl font-black text-white tabular-nums"
-              >
+              <div className="text-2xl md:text-3xl font-black text-white tabular-nums">
                 {fmt(state.compute)} <span className="text-emerald-400/60 text-base">¢</span>
-              </motion.div>
+              </div>
             </div>
             <div className="text-right">
               <div className="text-[9px] md:text-[10px] uppercase font-black tracking-[0.3em] text-blue-400">Per Second</div>
@@ -164,12 +172,14 @@ export default function App() {
             </div>
           </div>
         </div>
+
+        <ActiveBuffs doctrineId={state.doctrineId} buffs={state.buffs} />
       </header>
 
       <main className="max-w-6xl mx-auto px-4 md:px-6 py-6 grid lg:grid-cols-[minmax(0,360px)_minmax(0,1fr)_minmax(0,360px)] gap-6">
         {/* Left: clicker */}
         <section className="order-1 lg:order-1">
-          <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6 sticky top-32">
+          <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6 sticky top-44">
             <div className="text-[10px] uppercase font-black tracking-[0.3em] text-fuchsia-400 mb-4 text-center">Manual Compute</div>
             <ClickPad perClick={click} onClick={onClick} />
             <div className="mt-5 grid grid-cols-2 gap-3 text-center">
@@ -210,16 +220,19 @@ export default function App() {
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
-              {visibleUpgrades.map(u => (
-                <UpgradeCard
-                  key={u.id}
-                  def={u}
-                  purchased={false}
-                  affordable={state.compute >= u.cost}
-                  compute={state.compute}
-                  onBuy={onBuyUpgrade}
-                />
-              ))}
+              {visibleUpgrades.map(u => {
+                const cost = upgradeCost(u, state);
+                return (
+                  <UpgradeCard
+                    key={u.id}
+                    def={u}
+                    cost={cost}
+                    purchased={false}
+                    affordable={state.compute >= cost}
+                    onBuy={onBuyUpgrade}
+                  />
+                );
+              })}
               {purchasedUpgrades.length > 0 && (
                 <>
                   <div className="text-[9px] uppercase text-slate-600 font-mono mt-3">Acquired</div>
@@ -227,9 +240,9 @@ export default function App() {
                     <UpgradeCard
                       key={u.id}
                       def={u}
+                      cost={upgradeCost(u, state)}
                       purchased={true}
                       affordable={false}
-                      compute={state.compute}
                       onBuy={onBuyUpgrade}
                     />
                   ))}
@@ -261,6 +274,27 @@ export default function App() {
             seconds={offlineEarned.seconds}
             earned={offlineEarned.earned}
             onClose={() => setOfflineEarned(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {state.needsDoctrinePick && state.doctrineChoices && (
+          <DoctrineModal
+            choices={state.doctrineChoices}
+            ascensions={state.ascensions}
+            onPick={onPickDoctrine}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {pendingEventDef && state.pendingEvent && (
+          <EventCard
+            def={pendingEventDef}
+            spawnedAt={state.pendingEvent.spawnedAt}
+            expiresAt={state.pendingEvent.expiresAt}
+            onResolve={onResolveEvent}
           />
         )}
       </AnimatePresence>

@@ -5,13 +5,13 @@ import { fmt } from '../format.ts';
 
 interface Props {
   def: UpgradeDef;
+  cost: number;
   purchased: boolean;
   affordable: boolean;
-  compute: number;
   onBuy: (id: string) => void;
 }
 
-export function UpgradeCard({ def, purchased, affordable, onBuy }: Props) {
+export function UpgradeCard({ def, cost, purchased, affordable, onBuy }: Props) {
   if (purchased) {
     return (
       <div className="flex items-center gap-2 p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-950/20">
@@ -37,7 +37,7 @@ export function UpgradeCard({ def, purchased, affordable, onBuy }: Props) {
       </div>
       <div className="text-[10px] text-slate-400 italic leading-tight">{def.flavor}</div>
       <div className={`text-[11px] font-mono font-bold tabular-nums ${affordable ? 'text-amber-300' : 'text-slate-500'}`}>
-        {fmt(def.cost)} ¢
+        {fmt(cost)} ¢
       </div>
     </motion.button>
   );
